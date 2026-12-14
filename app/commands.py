@@ -21,6 +21,9 @@ ALL_SCOPE = "all"
 ENABLE_ACTIONS = ("enable", "on", "true", "1")
 DISABLE_ACTIONS = ("disable", "off", "false", "0")
 
+REACTION_OK = "✅"
+REACTION_DENIED = "🚫"
+
 HELP_PLAIN = (
     "[TgMediaToMatrix] Command Usage:\n"
     "- !tmmb start [all] : Enable both image and video bridging in this room, or in all rooms (Admin only)\n"
@@ -127,12 +130,12 @@ async def on_matrix_message(room, event: RoomMessageText):
     async def notice(plain: str, html_text: str):
         await matrix_io.send_matrix_notice(room.room_id, plain, html_text)
 
+    async def react(key: str):
+        await matrix_io.send_matrix_reaction(room.room_id, getattr(event, "event_id", None), key)
+
     async def refuse_non_admin(what: str):
         logger.warning(f"[{room.room_id}] Refused admin-only action to '{event.sender}': {what}")
-        await notice(
-            f"[TgMediaToMatrix] Only the configured admin user can {what}.",
-            f"<strong>[TgMediaToMatrix]</strong> Only the configured admin user can {html.escape(what)}."
-        )
+        await react(REACTION_DENIED)
 
     async def refuse_scope(invalid_token: str, usage: str):
         logger.warning(f"[{room.room_id}] Unknown command argument from '{event.sender}': '{invalid_token}'")
@@ -148,11 +151,6 @@ async def on_matrix_message(room, event: RoomMessageText):
             for target_kind in kinds:
                 state.room_toggles.set(target_room, target_kind, enabled)
         return rooms
-
-    def scope_suffix(all_rooms: bool) -> str:
-        # Deliberately without a room count: the notice lands in the room, so everyone
-        # present would learn how many rooms the bridge posts to.
-        return "in all rooms" if all_rooms else "in this room"
 
     if subcmd in ("help", "-h", "--help"):
         await notice(HELP_PLAIN, HELP_HTML)
@@ -173,10 +171,7 @@ async def on_matrix_message(room, event: RoomMessageText):
             f"[{room.room_id}] User '{event.sender}' STARTED (ENABLED) image and video bridging "
             f"for {len(rooms)} room(s): {', '.join(rooms)}."
         )
-        await notice(
-            f"[TgMediaToMatrix] Image and video bridging have been STARTED (ENABLED) {scope_suffix(all_rooms)}.",
-            f"<strong>[TgMediaToMatrix]</strong> Image and video bridging have been <code>STARTED</code> (ENABLED) {scope_suffix(all_rooms)}."
-        )
+        await react(REACTION_OK)
         return
 
     # STOP / DISABLE (Both) -> Admin, or ALLOW_NON_ADMIN_STOP for the own room
@@ -194,10 +189,7 @@ async def on_matrix_message(room, event: RoomMessageText):
             f"[{room.room_id}] User '{event.sender}' STOPPED (DISABLED) image and video bridging "
             f"for {len(rooms)} room(s): {', '.join(rooms)}."
         )
-        await notice(
-            f"[TgMediaToMatrix] Image and video bridging have been STOPPED (DISABLED) {scope_suffix(all_rooms)}.",
-            f"<strong>[TgMediaToMatrix]</strong> Image and video bridging have been <code>STOPPED</code> (DISABLED) {scope_suffix(all_rooms)}."
-        )
+        await react(REACTION_OK)
         return
 
     # STATUS -> own room for authorized users, every room for the admin only
@@ -241,20 +233,14 @@ async def on_matrix_message(room, event: RoomMessageText):
                 return
             rooms = apply("images", True, all_rooms)
             logger.info(f"[{room.room_id}] User '{event.sender}' ENABLED image bridging for {len(rooms)} room(s).")
-            await notice(
-                f"[TgMediaToMatrix] Image bridging has been ENABLED {scope_suffix(all_rooms)}.",
-                f"<strong>[TgMediaToMatrix]</strong> Image bridging has been <code>ENABLED</code> {scope_suffix(all_rooms)}."
-            )
+            await react(REACTION_OK)
         elif action in DISABLE_ACTIONS:
             if all_rooms and not is_admin:
                 await refuse_non_admin("disable image bridging in all rooms")
                 return
             rooms = apply("images", False, all_rooms)
             logger.info(f"[{room.room_id}] User '{event.sender}' DISABLED image bridging for {len(rooms)} room(s).")
-            await notice(
-                f"[TgMediaToMatrix] Image bridging has been DISABLED {scope_suffix(all_rooms)}.",
-                f"<strong>[TgMediaToMatrix]</strong> Image bridging has been <code>DISABLED</code> {scope_suffix(all_rooms)}."
-            )
+            await react(REACTION_OK)
         else:
             await notice(
                 f"[TgMediaToMatrix] Unknown action '{action}'. Use 'enable' or 'disable'.",
@@ -279,20 +265,14 @@ async def on_matrix_message(room, event: RoomMessageText):
                 return
             rooms = apply("videos", True, all_rooms)
             logger.info(f"[{room.room_id}] User '{event.sender}' ENABLED video bridging for {len(rooms)} room(s).")
-            await notice(
-                f"[TgMediaToMatrix] Video bridging has been ENABLED {scope_suffix(all_rooms)}.",
-                f"<strong>[TgMediaToMatrix]</strong> Video bridging has been <code>ENABLED</code> {scope_suffix(all_rooms)}."
-            )
+            await react(REACTION_OK)
         elif action in DISABLE_ACTIONS:
             if all_rooms and not is_admin:
                 await refuse_non_admin("disable video bridging in all rooms")
                 return
             rooms = apply("videos", False, all_rooms)
             logger.info(f"[{room.room_id}] User '{event.sender}' DISABLED video bridging for {len(rooms)} room(s).")
-            await notice(
-                f"[TgMediaToMatrix] Video bridging has been DISABLED {scope_suffix(all_rooms)}.",
-                f"<strong>[TgMediaToMatrix]</strong> Video bridging has been <code>DISABLED</code> {scope_suffix(all_rooms)}."
-            )
+            await react(REACTION_OK)
         else:
             await notice(
                 f"[TgMediaToMatrix] Unknown action '{action}'. Use 'enable' or 'disable'.",

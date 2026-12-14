@@ -1,4 +1,4 @@
-"""Matrix side: notices to rooms and media events with fan-out accounting."""
+"""Matrix side: notices, reactions and media events with fan-out accounting."""
 
 import io
 import logging
@@ -36,6 +36,35 @@ async def send_matrix_notice(room_id: str, plain_text: str, html_text: str):
             )
     except Exception as e:  # noqa: BLE001 - a failed notice must not break command handling
         logger.error(f"Failed to send Matrix command response notice: {e}")
+
+
+async def send_matrix_reaction(room_id: str, event_id: str | None, key: str):
+    """React to a Matrix command event with an m.annotation reaction."""
+    if not event_id:
+        logger.warning(f"Cannot send Matrix reaction '{key}' in '{room_id}': missing event_id.")
+        return
+    try:
+        content = {
+            "m.relates_to": {
+                "rel_type": "m.annotation",
+                "event_id": event_id,
+                "key": key,
+            }
+        }
+        # Every room send takes the lock, so no bridge event lands between split parts.
+        async with state.ROOM_SEND_LOCK:
+            response = await state.matrix_client.room_send(
+                room_id=room_id,
+                message_type="m.reaction",
+                content=content,
+            )
+        if isinstance(response, RoomSendError):
+            logger.error(
+                f"Failed to send Matrix command reaction '{key}': "
+                f"{response.message} (status code: {response.status_code})"
+            )
+    except Exception as e:  # noqa: BLE001 - a failed reaction must not break command handling
+        logger.error(f"Failed to send Matrix command reaction '{key}': {e}")
 
 
 async def upload_matrix_media(
