@@ -1190,18 +1190,24 @@ ADMIN = "@admin:test.invalid"
 USER = "@user:test.invalid"
 
 
-def send_command(bridge, monkeypatch, body, sender=ADMIN, room_id=ROOM_A):
-    """Runs a !tmmb command and returns the notice it answered with."""
+def send_command(bridge, monkeypatch, body, sender=ADMIN, room_id=ROOM_A, event_id="$cmd1"):
+    """Runs a !tmmb command and returns the notice or reaction it answered with."""
     sent = {}
 
-    async def capture(room_id_sent, plain_text, html_text):
+    async def capture_notice(room_id_sent, plain_text, html_text):
         sent["room"] = room_id_sent
         sent["plain"] = plain_text
         sent["html"] = html_text
 
-    monkeypatch.setattr(bridge, "send_matrix_notice", capture)
+    async def capture_reaction(room_id_sent, target_event_id, key):
+        sent["room"] = room_id_sent
+        sent["event_id"] = target_event_id
+        sent["reaction"] = key
+
+    monkeypatch.setattr(bridge, "send_matrix_notice", capture_notice)
+    monkeypatch.setattr(bridge, "send_matrix_reaction", capture_reaction)
     room = SimpleNamespace(room_id=room_id)
-    event = SimpleNamespace(body=body, sender=sender, server_timestamp=None)
+    event = SimpleNamespace(body=body, sender=sender, server_timestamp=None, event_id=event_id)
     run(bridge.on_matrix_message(room, event))
     return sent
 
@@ -1318,7 +1324,7 @@ def test_start_without_scope_changes_only_the_sending_room(bridge, monkeypatch):
     assert bridge.room_toggles.is_enabled(ROOM_A, "images") is True
     assert bridge.room_toggles.is_enabled(ROOM_A, "videos") is True
     assert bridge.room_toggles.is_enabled(ROOM_B, "images") is False
-    assert "in this room" in sent["plain"]
+    assert sent == {"room": ROOM_A, "event_id": "$cmd1", "reaction": "✅"}
 
 
 def test_start_all_changes_every_room(bridge, monkeypatch):
@@ -1330,27 +1336,33 @@ def test_start_all_changes_every_room(bridge, monkeypatch):
 
     assert bridge.room_toggles.is_enabled(ROOM_B, "images") is True
     assert bridge.room_toggles.is_enabled(ROOM_B, "videos") is True
-    assert "in all rooms" in sent["plain"]
+    assert sent == {"room": ROOM_A, "event_id": "$cmd1", "reaction": "✅"}
 
 
-def test_all_scope_confirmation_never_reveals_the_room_count(bridge, monkeypatch):
+def test_all_scope_confirmation_uses_reaction_and_never_reveals_the_room_count(bridge, monkeypatch):
     two_rooms(bridge, monkeypatch)
 
-    for body in ("!tmmb start all", "!tmmb stop all", "!tmmb image disable all", "!tmmb video disable all"):
+    for body in (
+        "!tmmb start all",
+        "!tmmb stop all",
+        "!tmmb image enable all",
+        "!tmmb image disable all",
+        "!tmmb video enable all",
+        "!tmmb video disable all",
+    ):
         sent = send_command(bridge, monkeypatch, body, room_id=ROOM_A)
-        # The notice lands in the room, so a count would be visible to every member.
-        assert "2" not in sent["plain"], body
-        assert "in all rooms" in sent["plain"], body
+        assert sent == {"room": ROOM_A, "event_id": "$cmd1", "reaction": "✅"}, body
 
 
 def test_stop_without_scope_is_allowed_for_non_admins(bridge, monkeypatch):
     two_rooms(bridge, monkeypatch)
     monkeypatch.setattr(bridge, "ALLOW_NON_ADMIN_STOP", True)
 
-    send_command(bridge, monkeypatch, "!tmmb stop", sender=USER, room_id=ROOM_A)
+    sent = send_command(bridge, monkeypatch, "!tmmb stop", sender=USER, room_id=ROOM_A)
 
     assert bridge.room_toggles.is_enabled(ROOM_A, "videos") is False
     assert bridge.room_toggles.is_enabled(ROOM_B, "videos") is True
+    assert sent == {"room": ROOM_A, "event_id": "$cmd1", "reaction": "✅"}
 
 
 def test_stop_all_is_refused_for_non_admins(bridge, monkeypatch):
@@ -1361,7 +1373,7 @@ def test_stop_all_is_refused_for_non_admins(bridge, monkeypatch):
 
     assert bridge.room_toggles.is_enabled(ROOM_A, "videos") is True
     assert bridge.room_toggles.is_enabled(ROOM_B, "videos") is True
-    assert "admin" in sent["plain"].lower()
+    assert sent == {"room": ROOM_A, "event_id": "$cmd1", "reaction": "🚫"}
 
 
 def test_start_all_is_refused_for_non_admins(bridge, monkeypatch):
@@ -1369,19 +1381,21 @@ def test_start_all_is_refused_for_non_admins(bridge, monkeypatch):
     monkeypatch.setattr(bridge, "ALLOW_NON_ADMIN_STOP", True)
     monkeypatch.setattr(bridge, "ENABLE_IMAGES", False)
 
-    send_command(bridge, monkeypatch, "!tmmb start all", sender=USER, room_id=ROOM_A)
+    sent = send_command(bridge, monkeypatch, "!tmmb start all", sender=USER, room_id=ROOM_A)
 
     assert bridge.room_toggles.is_enabled(ROOM_B, "images") is False
+    assert sent == {"room": ROOM_A, "event_id": "$cmd1", "reaction": "🚫"}
 
 
 def test_image_disable_all_is_refused_for_non_admins(bridge, monkeypatch):
     two_rooms(bridge, monkeypatch)
     monkeypatch.setattr(bridge, "ALLOW_NON_ADMIN_STOP", True)
 
-    send_command(bridge, monkeypatch, "!tmmb image disable all", sender=USER, room_id=ROOM_A)
+    sent = send_command(bridge, monkeypatch, "!tmmb image disable all", sender=USER, room_id=ROOM_A)
 
     assert bridge.room_toggles.is_enabled(ROOM_A, "images") is True
     assert bridge.room_toggles.is_enabled(ROOM_B, "images") is True
+    assert sent == {"room": ROOM_A, "event_id": "$cmd1", "reaction": "🚫"}
 
 
 def test_status_only_reports_the_sending_room(bridge, monkeypatch):
@@ -1393,6 +1407,7 @@ def test_status_only_reports_the_sending_room(bridge, monkeypatch):
 
     assert "images ENABLED, videos DISABLED" in sent["plain"]
     assert ROOM_B not in sent["plain"]
+    assert "reaction" not in sent
 
 
 def test_status_all_hides_the_other_rooms_from_non_admins(bridge, monkeypatch):
@@ -1401,9 +1416,7 @@ def test_status_all_hides_the_other_rooms_from_non_admins(bridge, monkeypatch):
 
     sent = send_command(bridge, monkeypatch, "!tmmb status all", sender=USER, room_id=ROOM_A)
 
-    assert ROOM_A not in sent["plain"]
-    assert ROOM_B not in sent["plain"]
-    assert "admin" in sent["plain"].lower()
+    assert sent == {"room": ROOM_A, "event_id": "$cmd1", "reaction": "🚫"}
 
 
 def test_status_all_lists_every_room_for_admins(bridge, monkeypatch):
@@ -1414,6 +1427,7 @@ def test_status_all_lists_every_room_for_admins(bridge, monkeypatch):
 
     assert f"{ROOM_A} : images ENABLED, videos ENABLED" in sent["plain"]
     assert f"{ROOM_B} : images DISABLED, videos ENABLED" in sent["plain"]
+    assert "reaction" not in sent
 
 
 def test_unknown_scope_argument_changes_nothing(bridge, monkeypatch):
@@ -1424,6 +1438,16 @@ def test_unknown_scope_argument_changes_nothing(bridge, monkeypatch):
 
     assert bridge.room_toggles.is_enabled(ROOM_A, "images") is False
     assert "Usage" in sent["plain"]
+    assert "reaction" not in sent
+
+
+def test_unknown_action_and_command_still_reply_with_notice(bridge, monkeypatch):
+    two_rooms(bridge, monkeypatch)
+
+    for body in ("!tmmb image maybe", "!tmmb video maybe", "!tmmb unknown"):
+        sent = send_command(bridge, monkeypatch, body, room_id=ROOM_A)
+        assert "plain" in sent, body
+        assert "reaction" not in sent, body
 
 
 def test_help_mentions_the_all_scope(bridge, monkeypatch):
@@ -1433,6 +1457,62 @@ def test_help_mentions_the_all_scope(bridge, monkeypatch):
 
     assert "!tmmb start [all]" in sent["plain"]
     assert "!tmmb status [all]" in sent["plain"]
+    assert "reaction" not in sent
+
+
+def test_send_matrix_reaction_sends_annotation_event(bridge, monkeypatch):
+    calls = []
+
+    class ReactionClient:
+        async def room_send(self, room_id, message_type, content):
+            calls.append((room_id, message_type, content))
+            return nio.RoomSendResponse(event_id="$react1", room_id=room_id)
+
+    monkeypatch.setattr(bridge, "matrix_client", ReactionClient())
+
+    run(bridge.send_matrix_reaction(ROOM_A, "$cmd42", "✅"))
+
+    assert calls == [
+        (
+            ROOM_A,
+            "m.reaction",
+            {
+                "m.relates_to": {
+                    "rel_type": "m.annotation",
+                    "event_id": "$cmd42",
+                    "key": "✅",
+                }
+            },
+        )
+    ]
+
+
+def test_send_matrix_reaction_skips_missing_event_id_and_swallows_errors(bridge, monkeypatch):
+    calls = []
+
+    class FailingReactionClient:
+        def __init__(self, result):
+            self.result = result
+
+        async def room_send(self, room_id, message_type, content):
+            calls.append((room_id, message_type, content))
+            if isinstance(self.result, Exception):
+                raise self.result
+            return self.result
+
+    monkeypatch.setattr(bridge, "matrix_client", FailingReactionClient(RuntimeError("boom")))
+    run(bridge.send_matrix_reaction(ROOM_A, None, "✅"))
+    assert calls == []
+
+    # Transport exception is logged and swallowed.
+    run(bridge.send_matrix_reaction(ROOM_A, "$cmd42", "✅"))
+    assert len(calls) == 1
+
+    # RoomSendError is logged and swallowed.
+    err = nio.RoomSendError(message="Forbidden", status_code="M_FORBIDDEN")
+    monkeypatch.setattr(bridge, "matrix_client", FailingReactionClient(err))
+    run(bridge.send_matrix_reaction(ROOM_A, "$cmd42", "🚫"))
+    assert len(calls) == 2
 
 
 # --- Matrix sync error handling (issue #49) ------------------------------------------
